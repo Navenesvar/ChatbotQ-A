@@ -43,9 +43,3 @@ streamlit run app.py
 ## Resume Line (suggested)
 > Built a PDF Q&A chatbot using Retrieval-Augmented Generation (RAG) — implemented text chunking, semantic embeddings (sentence-transformers), FAISS vector search, and LLM-based answer generation via Groq API, with a Streamlit interface.
 
-## Possible Extensions (talk about these in interviews)
-- Support multiple PDFs / persistent vector store (e.g., ChromaDB)
-- Add source citations (which chunk/page the answer came from)
-- Conversation memory for follow-up questions
-- Swap embedding model or LLM provider easily (modular design)
-- Add evaluation: precision@k for retrieval quality
