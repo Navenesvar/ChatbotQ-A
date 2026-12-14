@@ -5,7 +5,7 @@ Link : https://chatbotq-a-tottph7optf2waoopsargv.streamlit.app/
 ## Tech Stack
 - **Embeddings**: `sentence-transformers` (`all-MiniLM-L6-v2`) — runs locally, free
 - **Vector Search**: FAISS — local similarity search
-- **LLM**: Groq API (free tier, Llama 3.1 8B) — no credit card required
+- **LLM**: Groq API (free tier, `openai/gpt-oss-20b`) — no credit card required
 - **PDF Parsing**: pypdf
 - **UI**: Streamlit
 
@@ -43,3 +43,34 @@ streamlit run app.py
 ## Resume Line (suggested)
 > Built a PDF Q&A chatbot using Retrieval-Augmented Generation (RAG) — implemented text chunking, semantic embeddings (sentence-transformers), FAISS vector search, and LLM-based answer generation via Groq API, with a Streamlit interface.
 
+<<<<<<< HEAD
+=======
+## Possible Extensions (talk about these in interviews)
+- Support multiple PDFs / persistent vector store (e.g., ChromaDB)
+- Add source citations (which chunk/page the answer came from)
+- Conversation memory for follow-up questions
+- Swap embedding model or LLM provider easily (modular design)
+- Add evaluation: precision@k for retrieval quality
+
+## Evaluation Pipeline (`evals/`)
+
+Automated quality checks for the chatbot. Every run: **Fill** each test question into the prompt → **Ask** the model → **Answer** → **Check** (exact rules + LLM judge) → **Report** (HTML + JSON) → **Gate** (non-zero exit if quality drops).
+
+```bash
+pip install -r requirements.txt -r evals/requirements-eval.txt
+export GROQ_API_KEY=your_key
+python evals/run_evals.py                    # run; open evals/reports/latest.html
+python evals/run_evals.py --update-baseline  # accept this run as the reference
+python evals/run_evals.py --mock             # offline plumbing test (not a quality score)
+```
+
+| Check | What it tests |
+|---|---|
+| `retrieval_contains` | FAISS retrieved the right passage (retrieval hit rate) |
+| `contains` / `not_contains` / `regex` / `not_regex` | Exact facts: fast, free, deterministic |
+| `judge` | Plain-English rubric graded by a second model (`openai/gpt-oss-120b`) |
+
+**Gate fails if:** pass rate < `--threshold` (default 85%), any test errors, or a test that passed in `baseline.json` now fails.
+Add tests in `evals/test_cases.yaml` (use single-quoted YAML strings for regexes). Point `pdf:` at your own PDF to test real documents.
+`evals/rag_core.py` mirrors `app.py`'s chunking, retrieval and prompt, so keep the two in sync. CI is in `.github/workflows/eval.yml`.
+>>>>>>> 2b26ebb (Add LLM eval pipeline and improved prompt)

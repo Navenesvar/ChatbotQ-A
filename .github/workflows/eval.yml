@@ -1,0 +1,19 @@
+# GATE: every push/PR that touches the chatbot re-runs the eval and blocks on failure.
+# Add your key under Repo -> Settings -> Secrets and variables -> Actions -> GROQ_API_KEY
+name: LLM eval
+on:
+  push: {paths: ["app.py", "evals/**"]}
+  pull_request: {paths: ["app.py", "evals/**"]}
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -r requirements.txt -r evals/requirements-eval.txt
+      - run: python evals/run_evals.py
+        env: {GROQ_API_KEY: "${{ secrets.GROQ_API_KEY }}"}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: eval-report, path: evals/reports/}

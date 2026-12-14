@@ -2,7 +2,7 @@
 PDF Q&A Chatbot using RAG (Retrieval-Augmented Generation)
 - Embeddings: sentence-transformers (local, free)
 - Vector Store: FAISS (local, free)
-- LLM: Groq API (free tier, no credit card needed)
+- LLM: Groq API (free tier, no credit card needed) - openai/gpt-oss-20b
 - UI: Streamlit
 """
 
@@ -81,10 +81,18 @@ def generate_answer(client, query, context_chunks):
     """Send the query + retrieved context to the LLM (Groq) for an answer."""
     context = "\n\n---\n\n".join(context_chunks)
 
-    prompt = f"""You are a helpful assistant that answers questions based ONLY on the provided context from a PDF document.
-If the answer is not in the context, say "I couldn't find that information in the document."
+    prompt = f"""You are a document question-answering assistant. You will be given excerpts retrieved from a PDF and a user question.
 
-Context:
+How to answer:
+1. Read ALL the excerpts carefully. They are pieces of one document, may start or end mid-sentence, and may be out of order. Combine information across excerpts when needed.
+2. The document can be anything: a resume, report, research paper, textbook, invoice, contract, manual, handbook, etc. If the question refers to "the student", "the candidate", "the person", "the author", "the company", "this document" or similar, it means whoever or whatever the document is about.
+3. Match meaning, not just exact words. Treat synonyms and abbreviations as equal (for example CGPA = GPA = grade, "work history" = "experience", "cost" = "price" = "fee").
+4. Answer directly and concisely with the specific facts, numbers, names and dates from the excerpts. Quote exact values; never guess or round.
+5. Use ONLY the excerpts. Do not add outside knowledge.
+6. If the excerpts only partly answer the question, give what they do say and state what is missing.
+7. Only if the answer is truly not in the excerpts, reply exactly: "I couldn't find that information in the document."
+8. If the question states something that contradicts the excerpts (a wrong number, name or date), do not accept it. Politely point out what the document actually says.
+Excerpts:
 {context}
 
 Question: {query}
@@ -92,10 +100,11 @@ Question: {query}
 Answer:"""
 
     response = client.chat.completions.create(
-        model="llama-3.1-8b-instant",
+        model="openai/gpt-oss-20b",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.2,
-        max_tokens=500,
+        max_tokens=1500,          # reasoning models spend tokens on thinking too
+        reasoning_effort="low",
     )
     return response.choices[0].message.content
 
