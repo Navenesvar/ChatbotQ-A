@@ -20,6 +20,8 @@ import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -32,13 +34,51 @@ from checks import CheckError, run_check, validate_checks   # noqa: E402
 from judge import JUDGE_MODEL, LLMJudge, MockJudge          # noqa: E402
 import report                              # noqa: E402
 
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+# Errors that retrying cannot fix (bad request, bad key, forbidden, unknown model)
+NON_RETRYABLE_STATUS = {400, 401, 403, 404}
+
+
+def clean_key(raw):
+    """Strip whitespace, newlines and stray quotes. A key pasted with a trailing newline
+    makes the HTTP header invalid, which the SDK reports as a misleading 'Connection error'."""
+    return (raw or "").strip().strip('"').strip("'").strip()
+
+
+def describe_error(ex):
+    """Readable error text. APIConnectionError hides the real reason in __cause__."""
+    msg = f"{type(ex).__name__}: {ex}"
+    cause = getattr(ex, "__cause__", None)
+    if cause is not None:
+        msg += f" (cause: {type(cause).__name__}: {cause})"
+    return msg
+
+
+def preflight_groq(key):
+    """One cheap request to confirm the key and the network work BEFORE running all tests.
+    Returns (ok, detail)."""
+    req = urllib.request.Request(
+        GROQ_MODELS_URL,
+        headers={"Authorization": f"Bearer {key}", "User-Agent": "pdf-rag-evals/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return True, f"HTTP {resp.status}"
+    except urllib.error.HTTPError as ex:
+        return False, f"HTTP {ex.code} {ex.reason}"
+    except Exception as ex:
+        return False, describe_error(ex)
+
 
 def with_retry(fn, tries=4):
-    """Groq's free tier rate-limits; back off and retry instead of marking the test as failed."""
+    """Groq's free tier rate-limits; back off and retry instead of marking the test as failed.
+    Errors that can never succeed (bad key, bad model name) are raised immediately."""
     for i in range(tries):
         try:
             return fn()
         except Exception as ex:
+            if getattr(ex, "status_code", None) in NON_RETRYABLE_STATUS:
+                raise
             if i == tries - 1:
                 raise
             time.sleep(2 ** (i + 1))
@@ -77,7 +117,7 @@ def run_test(tc, rag, judge):
     except CheckError as ex:
         res["status"], res["error"] = "ERROR", f"broken check: {ex}"
     except Exception as ex:   # API down, bad key, etc.
-        res["status"], res["error"] = "ERROR", f"{type(ex).__name__}: {ex}"
+        res["status"], res["error"] = "ERROR", describe_error(ex)
     res["latency_s"] = time.time() - t0
     return res
 
@@ -116,6 +156,7 @@ def main():
     ap.add_argument("--only", help="run only test ids containing this text")
     ap.add_argument("--mock", action="store_true", help="offline stand-in model/judge to test the plumbing")
     ap.add_argument("--no-gate", action="store_true", help="always exit 0")
+    ap.add_argument("--skip-preflight", action="store_true", help="skip the key/network check before the tests")
     args = ap.parse_args()
 
     spec = yaml.safe_load(Path(args.cases).read_text(encoding="utf-8"))
@@ -129,9 +170,20 @@ def main():
         embedder, llm, judge = rc.HashEmbedder(), rc.MockLLM(), MockJudge()
         gen_name, judge_name = "mock", "mock"
     else:
-        key = os.environ.get("GROQ_API_KEY")
+        key = clean_key(os.environ.get("GROQ_API_KEY"))
         if not key:
-            print("Set GROQ_API_KEY (or use --mock)."); sys.exit(2)
+            print("GROQ_API_KEY is empty or not set. In GitHub Actions, map it under `env:` from "
+                  "secrets, and re-run AFTER the secret was saved (or use --mock).")
+            sys.exit(2)
+        if not args.skip_preflight:
+            ok, detail = preflight_groq(key)
+            if not ok:
+                print(f"Groq preflight FAILED ({detail}). Stopping before running {len(tests)} tests.\n"
+                      "  HTTP 401 -> key is invalid: regenerate it and re-paste with no spaces/newlines.\n"
+                      "  HTTP 403 -> request blocked: check the key's project/permissions.\n"
+                      "  other    -> network problem between this machine and api.groq.com.")
+                sys.exit(2)
+            print(f"Groq preflight OK ({detail})")
         embedder = rc.STEmbedder()
         llm = rc.GroqLLM(key)
         judge = LLMJudge(rc.GroqLLM(key, JUDGE_MODEL))
@@ -145,6 +197,8 @@ def main():
         r = run_test(tc, rag, judge)
         results.append(r)
         print(f"[{i:>2}/{len(tests)}] {r['status']:<5} {r['score']:.2f}  {tc['id']}")
+        if r["status"] == "ERROR":
+            print(f"         -> {r['error']}")   # show the real reason in the CI log
         if not args.mock:
             time.sleep(1.0)   # be gentle with free-tier rate limits
 

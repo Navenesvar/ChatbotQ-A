@@ -23,6 +23,11 @@ CHUNK_SIZE = 500       # characters per chunk
 CHUNK_OVERLAP = 50     # overlap between chunks
 TOP_K = 3              # number of chunks to retrieve
 
+LLM_MODEL = "openai/gpt-oss-20b"
+LLM_TIMEOUT_SECONDS = 30.0   # fail fast instead of hanging on a bad connection
+LLM_MAX_RETRIES = 2
+
+
 # ---------------------------
 # Cached resources
 # ---------------------------
@@ -32,8 +37,26 @@ def load_embedding_model():
     return SentenceTransformer("all-MiniLM-L6-v2")
 
 
-def get_groq_client(api_key: str):
-    return Groq(api_key=api_key)
+def resolve_api_key(typed_key: str = "") -> str:
+    """
+    Pick the Groq API key: the one typed in the sidebar wins, otherwise fall
+    back to the GROQ_API_KEY environment variable (used by CI and servers).
+    Strips whitespace, newlines and stray quotes, because a key pasted with a
+    trailing newline makes the HTTP request invalid and shows up as a
+    misleading "Connection error".
+    """
+    key = (typed_key or os.environ.get("GROQ_API_KEY", "") or "").strip()
+    return key.strip('"').strip("'").strip()
+
+
+def get_groq_client(api_key: str = ""):
+    key = resolve_api_key(api_key)
+    if not key:
+        raise ValueError(
+            "Groq API key is empty. Set the GROQ_API_KEY environment variable "
+            "(in GitHub Actions: map it from secrets under `env:`) or enter it in the sidebar."
+        )
+    return Groq(api_key=key, timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES)
 
 
 # ---------------------------
@@ -77,6 +100,15 @@ def retrieve_relevant_chunks(query, chunks, index, embed_model, top_k=TOP_K):
     return [chunks[i] for i in indices[0] if i < len(chunks)]
 
 
+def format_api_error(e: Exception) -> str:
+    """Readable error text. APIConnectionError hides the real reason in __cause__."""
+    cause = getattr(e, "__cause__", None)
+    msg = f"{type(e).__name__}: {e}"
+    if cause is not None:
+        msg += f" (cause: {type(cause).__name__}: {cause})"
+    return msg
+
+
 def generate_answer(client, query, context_chunks):
     """Send the query + retrieved context to the LLM (Groq) for an answer."""
     context = "\n\n---\n\n".join(context_chunks)
@@ -100,7 +132,7 @@ Question: {query}
 Answer:"""
 
     response = client.chat.completions.create(
-        model="openai/gpt-oss-20b",
+        model=LLM_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.2,
         max_tokens=1500,          # reasoning models spend tokens on thinking too
@@ -119,8 +151,10 @@ st.caption("Upload a PDF, ask questions, and get answers grounded in the documen
 # Sidebar: API key + setup
 with st.sidebar:
     st.header("⚙️ Setup")
-    api_key = st.text_input("Groq API Key", type="password",
-                             help="Get a free key at https://console.groq.com/keys")
+    typed_key = st.text_input("Groq API Key", type="password",
+                              help="Get a free key at https://console.groq.com/keys. "
+                                   "Leave empty to use the GROQ_API_KEY environment variable.")
+    api_key = resolve_api_key(typed_key)
     st.markdown("---")
     st.markdown("""
     **How it works (RAG):**
@@ -170,7 +204,7 @@ if st.session_state.chunks is not None:
 
     if st.button("Get Answer") and query:
         if not api_key:
-            st.warning("⚠️ Please enter your Groq API key in the sidebar.")
+            st.warning("⚠️ Please enter your Groq API key in the sidebar (or set GROQ_API_KEY).")
         else:
             with st.spinner("Retrieving relevant context and generating answer..."):
                 embed_model = load_embedding_model()
@@ -182,7 +216,7 @@ if st.session_state.chunks is not None:
                     client = get_groq_client(api_key)
                     answer = generate_answer(client, query, relevant_chunks)
                 except Exception as e:
-                    answer = f"Error calling Groq API: {e}"
+                    answer = f"Error calling Groq API: {format_api_error(e)}"
 
                 st.session_state.chat_history.append((query, answer, relevant_chunks))
 
